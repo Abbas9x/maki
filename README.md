@@ -1,221 +1,151 @@
-# Maki — Personal PC AI Assistant
+# Maki
 
-Maki is a local Windows voice assistant that listens for **"Hey Maki"**, understands natural speech,
-and performs safe actions on your PC — opening apps, searching the web, and more.
+**A Windows AI assistant that runs on your own PC, and has to prove what it did.**
 
----
+Maki connects a local language model to typed Windows tools: it can look at the screen, read files, find and open
+apps, operate their controls and use its own browser. Models make mistakes, so the model is never trusted to police
+itself. Every tool call goes through a separate process that checks policy, asks the user when it should, runs the
+action, checks the result and writes a receipt.
 
-## What Works Right Now (v1)
+It is built in Python on a pinned, patched copy of [Hermes Agent](https://github.com/NousResearch/hermes-agent), which
+supplies the agent loop. There are no paid APIs: the model runs locally through llama.cpp.
 
-- ✅ GUI window with status display
-- ✅ Startup greeting ("Welcome back, <your name>")
-- ✅ Wake phrase detection ("Hey Maki")
-- ✅ Natural voice responses using pyttsx3
-- ✅ Microphone voice input
-- ✅ Open apps: Discord, Chrome, Docker Desktop, VS Code
-- ✅ Open websites: YouTube, Gmail, GitHub, n8n dashboard
-- ✅ Search Google and YouTube by voice
-- ✅ Tell current time and date (using Python — not AI)
-- ✅ Open folders: Downloads, Documents, project folders
-- ✅ Ollama mode for natural conversation (falls back to Basic Mode automatically)
-- ✅ Safety blocks for risky actions
+> **Status: first public milestone of an active project.** This repository has the core: typed chat, the Windows tool
+> server, the safety layer and local model management. Voice, long-term memory, web research and the app window exist in
+> my development version and are being published step by step (see [Roadmap](#roadmap)).
 
----
+## What works here
 
-## What's Coming Later
+- **26 typed tools** over the Model Context Protocol (MCP): system status, time, files, windows, screenshots, Windows
+  UI Automation controls, app launching, keyboard and mouse input, an isolated Microsoft Edge browser, and a workspace
+  for writing files.
+- **Per-action authorization** based on what Windows says the target is (process, path, package, window), not on what
+  a button's label or the model claims.
+- **Receipts** that keep *allowed*, *attempted*, *executed* and *verified* apart. "Done" means the result was observed.
+- **Interrupts that hold.** Each tool call belongs to one user turn. Once that turn is cancelled, a late call is
+  refused.
+- **Local models** with start, stop and switching between a fast and a stronger model, plus a governor that watches
+  graphics memory so a game or another program gets priority.
 
-See `future_features.md` for the full roadmap.
+## How it fits together
 
----
+```mermaid
+flowchart LR
+    U[You: maki talk] --> H[Hermes Agent<br/>pinned + patched]
+    H <--> M[llama.cpp server<br/>127.0.0.1 only]
+    H -- MCP, tagged with the turn --> T
+    subgraph T[maki-tools process]
+        P[Policy] --> A[Authorize] --> X[Execute] --> V[Verify] --> R[Receipt]
+    end
+    A -. asks when needed .-> D[Approval dialog]
+    X --> W[Windows: files, apps, UI, browser]
+```
 
-## Quick Start
+| Part | Where |
+|---|---|
+| Tool server, one pipeline for every call | [`src/maki/tools/server.py`](src/maki/tools/server.py) |
+| Path and tool policy | [`src/maki/policy.py`](src/maki/policy.py) |
+| Authorization of actions | [`src/maki/authz.py`](src/maki/authz.py) |
+| Repeat protection and result checks | [`src/maki/effects.py`](src/maki/effects.py), [`src/maki/outcome.py`](src/maki/outcome.py) |
+| Interrupt barrier | [`src/maki/barrier.py`](src/maki/barrier.py) |
+| Isolated Hermes setup | [`src/maki/hermes_bridge.py`](src/maki/hermes_bridge.py) |
+| Model server, model switching, governor | [`model_server.py`](src/maki/model_server.py), [`brain.py`](src/maki/brain.py), [`governor.py`](src/maki/governor.py) |
 
-### Step 1 — Prerequisites
+**Stack:** Python 3.14, uv, MCP, Windows UI Automation (comtypes), Playwright with Edge, llama.cpp with CUDA, pytest,
+Hypothesis, Ruff, ast-grep.
 
-- Python 3.10 or newer — https://www.python.org/downloads/
-  - During install, check **"Add Python to PATH"**
-- A working microphone
-- Internet connection (for Google speech-to-text)
+## Try it without a GPU
 
-### Step 2 — Set Up the Project
-
-Open PowerShell inside `C:\Users\<you>\projectmaki` and run:
+You need Windows 11, [Git for Windows](https://git-scm.com/download/win) and [uv](https://docs.astral.sh/uv/). Use a
+normal folder such as `C:\dev`, not one under `AppData` (Maki treats that as protected). In PowerShell:
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
+git clone https://github.com/Abbas9x/maki.git
+cd maki
+& "C:\Program Files\Git\bin\bash.exe" tools/apply_hermes_patches.sh   # downloads Hermes and applies the patches
+tools\uv.cmd sync                                                     # Python 3.14 and all dependencies
+tools\uv.cmd run python examples/tools_demo.py
 ```
 
-> If `pyaudio` fails to install, see **Troubleshooting** below.
+The demo talks to the tool server the way the agent does. It gets the time and system status, reads a file, and is
+refused twice: once for a file outside the allowed folders and once for opening an app while actions are switched off.
 
-> **Note on a fresh clone:** the virtual environment (`.venv/`), local model
-> weights (`models/`), and runtime logs (`logs/`) are intentionally **not**
-> in the repo (see `.gitignore`). `pip install -r requirements.txt` rebuilds
-> the venv; the embedding model is fetched in the next step; logs are created
-> on first run.
+Python, packages and caches stay inside the project folder.
 
-### Step 2.5 — Download the intent-embedding model (one-time, ~130 MB)
+## Chat with a local model
 
-Maki's semantic intent router uses **BGE-small-en-v1.5** (ONNX, runs on CPU).
-It is not bundled. Download it into `models/bge-small-en/` once:
+This needs an NVIDIA card with about 11 GB of free graphics memory and about 7.5 GB of downloads. It was developed on
+an RTX 5070 Ti (16 GB).
 
 ```powershell
-pip install huggingface_hub
-python -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5', local_dir='models/bge-small-en', allow_patterns=['onnx/model.onnx','tokenizer.json','config.json','tokenizer_config.json','vocab.txt','special_tokens_map.json'])"
+& "C:\Program Files\Git\bin\bash.exe" tools/fetch_model.sh   # llama.cpp and Qwen3.5-9B, checked by SHA-256
+tools\uv.cmd run maki setup
+tools\uv.cmd run maki doctor        # shows what is installed and that no Hermes built-in tool is exposed
+tools\uv.cmd run maki model start
+tools\uv.cmd run maki talk
+tools\uv.cmd run maki model stop    # frees the graphics memory
 ```
 
-After this, `models/bge-small-en/onnx/model.onnx` and
-`models/bge-small-en/tokenizer.json` exist and the router loads at startup.
-(If the model is missing, Maki automatically falls back to the Ollama
-`nomic-embed-text` embedder — slower, but it still works.)
+The stronger model (`maki brain advanced`, Qwen3.8-27B) is optional and its files are not covered by the script; the
+expected names are in [`inference.py`](src/maki/inference.py).
 
-### Step 3 — Create Your .env File
+**Actions are off by default.** Until you turn them on, Maki can only look. To let it act, set
+`effectful_enabled = true` in [`config/maki.toml`](config/maki.toml) and create an empty file
+`config/SECURITY_GATE_CLEARED`. Anything it cannot classify as safe then opens an approval dialog.
+[`docs/APPROVALS.md`](docs/APPROVALS.md) lists what asks and what is never allowed.
+
+## Safety design
+
+- **Fail closed.** If a check crashes, the call is denied. The first Hermes patch exists because some dispatch paths in
+  the pinned version ran the tool anyway when a check failed.
+- **Only Maki's tools.** Hermes' own terminal, file, code and computer-use tools are disabled, and a separate policy
+  file keeps them disabled even if the main config is missing or corrupt.
+- **The model cannot approve itself.** It cannot press Maki's own dialogs, drive a terminal or fill password fields.
+- **Web isolation.** Maki's browser has no user profile or logins, and private network addresses are blocked, including
+  after redirects.
+- **No silent repeats.** If an action may already have happened, doing it again needs approval.
+- **Text is not instructions.** Pages, files and screens can still mislead a model, so limits are enforced in the tool
+  process and not only in the prompt.
+
+This is a personal project and has not had an outside security audit. Do not treat it as a sandbox.
+
+## Tests
 
 ```powershell
-copy .env.example .env
+tools\uv.cmd run pytest
+tools\uv.cmd run ruff check .
 ```
 
-You don't need to edit `.env` to get started — the defaults work.
+On my PC, from a fresh clone: 453 passed, 10 skipped. The suite includes a full Hermes agent loop against a stand-in
+model server, real headless Edge pages and a small Windows app compiled on the spot. The skipped tests take over the
+desktop or need a real model; they run only with `MAKI_LIVE=1`.
 
-### Step 4 — Run Maki
+## Measured results
 
-```powershell
-python main.py
-```
+From my own runs on the development PC (RTX 5070 Ti, November and December 2026). The runner for these evaluations is
+planned for a later milestone, so they cannot be reproduced from this repository yet.
 
-Maki will open a window and say **"Welcome back, <your name>."**
+| What | Result |
+|---|---|
+| Qwen3.5-9B generation | about 115 tokens/s, and 130 to 219 with speculative decoding |
+| Browser tasks on randomized local sites, 9B | 11/12 on development and validation sites, 8/8 on held-out sites |
+| Windows app tasks, same 12 tasks | 9B: 3/12, Qwen3.8-27B: 10/12 |
 
----
+The Windows app result is why there is a second, stronger model: the small one is fast, but weak at multi-step work in
+desktop apps.
 
-## How to Test the Wake Phrase
+## Roadmap
 
-1. Run `python main.py`
-2. Wait for the green status: **"Listening for 'Hey Maki'…"**
-3. Say clearly: **"Hey Maki"**
-4. Maki responds and waits for your command
-5. Say: **"Open YouTube"** or **"What time is it?"**
+1. Continuous integration on Windows
+2. Voice: wake phrase, local speech recognition and speech, interrupting mid-sentence
+3. Web research with numbered citations and evidence checks
+4. Automatic hand-over from the fast model to the stronger one, and more model choices
+5. Long-term memory that the user approves
+6. App window
+7. End-to-end evaluation runner and scenarios
 
----
+## Credits
 
-## How to Use Ollama (Local AI Brain)
-
-Ollama lets Maki understand natural speech more flexibly and runs the local
-vision model `qwen3-vl:4b`.
-
-### Install Ollama (required, one-time)
-
-Download from: https://ollama.com/download
-
-### Pull the models Maki needs (one-time)
-
-```powershell
-ollama pull hermes3:8b
-ollama pull qwen3-vl:4b
-```
-
-This downloads ~8 GB total. Do it once.
-
-### Starting Ollama — **automatic since V19**
-
-You no longer need to run `ollama serve` in a separate terminal.
-
-When you run `python main.py`, Maki automatically:
-1. Checks if Ollama is already running on `http://localhost:11434`
-2. If not, spawns `ollama serve` silently in the background (no popup window)
-3. Waits up to 10 seconds for it to come up
-4. Continues — if Ollama can't start, Maki falls back to cloud-only operation
-
-Ollama keeps running when Maki closes (detached background process), so it
-won't repeatedly cold-start.
-
-### Test Ollama is Running
-
-Open your browser and visit: http://localhost:11434
-
-You should see: `Ollama is running`
-
-### Change the Ollama Model
-
-Edit `.env`:
-
-```
-OLLAMA_MODEL=llama3.2:3b
-```
-
-Then restart Maki. Available models: https://ollama.com/library
-
----
-
-## How to Edit App Paths
-
-Open `config.py` and find the `APP_PATHS` dictionary.
-
-Example — add Spotify:
-
-```python
-"spotify": [
-    r"C:\Users\<you>\AppData\Roaming\Spotify\Spotify.exe",
-],
-```
-
-Then say "Hey Maki, open Spotify."
-
----
-
-## How to Make Maki Start With Windows
-
-See `setup_windows_startup.md` for step-by-step Task Scheduler instructions.
-
----
-
-## Safety Notes
-
-Maki will **never**:
-- Delete files without your confirmation
-- Send emails or messages
-- Make purchases
-- Run random AI-generated shell commands
-- Execute anything outside its whitelist in `actions.py`
-
-Risky commands are detected and blocked with a spoken warning.
-
----
-
-## Folder Structure
-
-```
-projectmaki/
-├── main.py          ← Start here
-├── config.py        ← Your settings (name, paths, URLs)
-├── brain.py         ← Intent classification (Basic + Ollama)
-├── actions.py       ← What Maki is allowed to do
-├── gui.py           ← The window
-├── voice.py         ← Text-to-speech
-├── speech.py        ← Microphone input
-├── wake_word.py     ← "Hey Maki" detection
-├── safety.py        ← Risky action blocking
-├── requirements.txt ← Python packages
-├── .env.example     ← Template for your .env file
-└── .env             ← Your private settings (don't commit this)
-```
-
-
-## V19 routing — which utterance goes where
-
-Six brain lanes, picked per utterance by lane_classifier.select_lane():
-
-| Lane | Provider | Triggers |
-|---|---|---|
-| github_premium | GitHub Models (Claude Sonnet 4.5 by default) | Think toggle ON |
-| hermes_tools | Hermes 3 local (Ollama) | Tool-call intents at conf >= 0.78 |
-| groq_8b | Groq llama-3.1-8b-instant | Social / greetings / jokes |
-| cerebras_120b | Cerebras gpt-oss-120b | Knowledge / explanations (default) |
-| nim_nemotron | NVIDIA NIM Nemotron Nano 9B | Cerebras 8K guard OR Groq cap OR GitHub cap hit |
-| vision | qwen3-vl:4b local + Gemini fallback | Screen perception |
-
-Selection precedence: social keyword -> follow-up strong cue -> follow-up inheritance -> tool override -> vision intent -> think mode -> difficulty tag -> default.
-
-STT: Groq Whisper Large v3 Turbo (~200ms) with faster-whisper as offline fallback. TTS: Edge AriaNeural (unchanged).
-
-Routing decisions log to logs/v19_routing.jsonl. Token-budget decisions log to logs/v19_budget.jsonl. Per-call breadcrumbs in logs/v19_actions.jsonl.
+The agent loop is [Hermes Agent](https://github.com/NousResearch/hermes-agent) by Nous Research (MIT). The patches are
+in [`patches/hermes`](patches/hermes) with its licence. Models and llama.cpp are downloaded from their own publishers
+under their own licences.
