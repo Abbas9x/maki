@@ -1,0 +1,24 @@
+# Maki runtime settings. The defaults here are the safe ones: Maki can look, but cannot act.
+
+# On/off switch for tools that change something (open apps, click, type, write files). To turn them on, set this to
+# true AND create an empty file config/SECURITY_GATE_CLEARED. It is not authorization: every such call is still
+# authorized one by one from the target's OS identity (src/maki/authz.py, docs/APPROVALS.md).
+effectful_enabled = false
+
+# Which local model answers (src/maki/inference.py). `maki brain advanced` loads the second one instead.
+backend = "llama-cpp-qwen3.5-9b"
+advanced_backend = "llama-cpp-qwen3.8-27b"
+
+# "dialog": a Windows approval prompt owned by the tool server. "deny": no prompts; unknown effects are refused.
+confirmations = "dialog"
+
+[ui]
+# Apps where low-risk UI actions run without a prompt, by Windows package family name (OS-assigned, never a title).
+auto_allow_apps = ["Microsoft.WindowsCalculator_8wekyb3d8bbwe"]
+# true: routine clicks, typing and app launches run without a prompt; deleting, sending, buying, system settings and
+# running code still ask. false: every action of unknown effect asks.
+personal = false
+
+[launch]
+# Exact Start-menu AppIDs (from Get-StartApps) that may launch without a prompt.
+auto_allow_appids = []
