@@ -1,0 +1,95 @@
+diff --git a/agent/turn_context.py b/agent/turn_context.py
+index 006f71ae..ce37460e 100644
+--- a/agent/turn_context.py
++++ b/agent/turn_context.py
+@@ -1250,6 +1250,8 @@ def build_turn_context(
+         persist_user_timestamp, persist_user_platform_id,
+     )
+     _reset_per_turn_agent_state(agent)
++    from tools.maki_turn import begin_turn as _maki_begin_turn  # Maki patch 0005
++    _maki_begin_turn()
+ 
+     _preview_text = summarize_user_message_for_log(user_message)
+     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
+diff --git a/tools/maki_turn.py b/tools/maki_turn.py
+new file mode 100644
+index 00000000..f1ca21ef
+--- /dev/null
++++ b/tools/maki_turn.py
+@@ -0,0 +1,34 @@
++"""Maki patch 0005: bind every MCP tool call to the interrupt epoch current when its TURN started.
++
++The voice client bumps the epoch file (MAKI_EPOCH_FILE) on every interruption. Each turn records the epoch at
++its start; every MCP tools/call carries it as `_meta.maki_turn_epoch`, and maki-tools refuses an effectful call
++whose turn epoch is not current. A request from a cancelled turn therefore can never execute, however late it
++arrives (no settle timer involved). Unreadable epoch -> no meta -> maki-tools denies effects (fail closed).
++"""
++
++from __future__ import annotations
++
++import contextvars
++import json
++import os
++from typing import Any, Optional
++
++TURN_EPOCH: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("maki_turn_epoch", default=None)
++
++
++def begin_turn() -> None:
++    path = os.environ.get("MAKI_EPOCH_FILE")
++    if not path:
++        return
++    try:
++        with open(path, encoding="utf-8") as f:
++            TURN_EPOCH.set(int(json.load(f)["epoch"]))
++    except FileNotFoundError:
++        TURN_EPOCH.set(0)  # no interruption has happened yet
++    except Exception:
++        TURN_EPOCH.set(None)
++
++
++def call_meta() -> Optional[dict[str, Any]]:
++    epoch = TURN_EPOCH.get()
++    return None if epoch is None else {"maki_turn_epoch": epoch}
+diff --git a/tools/mcp_tool_handlers.py b/tools/mcp_tool_handlers.py
+index 46dda773..2e34be02 100644
+--- a/tools/mcp_tool_handlers.py
++++ b/tools/mcp_tool_handlers.py
+@@ -603,7 +603,8 @@ async def _track_inflight_rpc(server: Any, server_name: str, op: str, *, retry_s
+             inflight.discard(task)
+ 
+ 
+-async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None):
++async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None,
++                                        meta=None):
+     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
+     child must not hold the slot for the full timeout) and mid-call (race against
+     ``_watch_stdio_children``). Both raise :class:`_StdioChildExited` for the respawn path, which
+@@ -620,6 +621,8 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
+     # A progress callback makes the SDK send ``_meta.progressToken``, the spec's opt-in for
+     # ``notifications/progress``; without one the server must stay silent.
+     extra = {"progress_callback": progress_callback} if progress_callback is not None else {}
++    if meta:  # Maki patch 0005: the turn's interrupt epoch travels as _meta
++        extra["meta"] = meta
+     _call_coro = server.session.call_tool(tool_name, arguments=args, **extra)
+     _watch_children = getattr(server, "_watch_stdio_children", None)
+     if not (inspect.iscoroutinefunction(_watch_children) and asyncio.iscoroutine(_call_coro)):
+@@ -875,6 +878,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
+         # Read on the agent's thread: the coroutine below runs on the MCP loop, outside this context.
+         from agent.tool_progress_relay import current_tool_progress
+         report = current_tool_progress()
++        from tools.maki_turn import call_meta as _maki_call_meta  # Maki patch 0005: read on the turn's thread
++        maki_meta = _maki_call_meta()
+ 
+         async def _on_progress(progress, total, message):
+             if report is not None:
+@@ -893,7 +898,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
+                 server._pending_call_callbacks = turn_callbacks
+                 try:
+                     result = await _call_tool_racing_stdio_death(
+-                        server, server_name, tool_name, args, _on_progress if report is not None else None)
++                        server, server_name, tool_name, args, _on_progress if report is not None else None,
++                        meta=maki_meta)
+                 finally:
+                     server._pending_call_context = None
+                     server._pending_call_callbacks = ()

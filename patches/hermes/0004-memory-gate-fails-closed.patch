@@ -1,0 +1,28 @@
+diff --git a/tools/memory_tool.py b/tools/memory_tool.py
+index d90a7bdd..fcab5644 100644
+--- a/tools/memory_tool.py
++++ b/tools/memory_tool.py
+@@ -86,8 +86,8 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
+     for approval), None to proceed. Fails open if the gate module can't load."""
+     try:
+         from tools import write_approval as wa
+-    except Exception:
+-        return None
++    except Exception:  # Maki patch: an unloadable gate must not let the write through
++        return json.dumps({"success": False, "error": "memory approval gate unavailable; nothing was saved"})
+     decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail)
+     if decision.allow:
+         return None
+diff --git a/tools/write_approval.py b/tools/write_approval.py
+index c9e9414b..da3395af 100644
+--- a/tools/write_approval.py
++++ b/tools/write_approval.py
+@@ -52,7 +52,7 @@ def write_approval_enabled(subsystem: str) -> bool:
+         from hermes_cli.config import load_config, cfg_get
+         return _normalize_enabled(cfg_get(load_config(), subsystem, CONFIG_KEY, default=False))
+     except Exception:
+-        return False
++        return True  # Maki patch: config unreadable -> keep the gate ON (stage, never write unapproved)
+ 
+ 
+ def _normalize_enabled(value: Any) -> bool:

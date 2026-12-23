@@ -1,0 +1,70 @@
+diff --git a/tools/tts_streaming.py b/tools/tts_streaming.py
+index af9ccf7b..3fe30707 100644
+--- a/tools/tts_streaming.py
++++ b/tools/tts_streaming.py
+@@ -205,6 +205,9 @@ def resolve_streaming_provider(
+ 
+     A plugin ``TTSProvider`` that opted into raw PCM (``streams_pcm``) streams here too, after the
+     built-ins and under the same rules (a pinned name never substitutes another voice)."""
++    if preferred and preferred.strip():  # Maki patch 0014: an explicit per-call provider is exact (privacy)
++        name = preferred.lower().strip()
++        return _try_instantiate(name, tts_config) or _plugin_streamer(name, tts_config)
+     pinned = str((tts_config.get("streaming") or {}).get("provider") or "").lower().strip()
+     if pinned == "auto":
+         for name in _PROVIDER_PRIORITY:
+diff --git a/tools/tts_tool.py b/tools/tts_tool.py
+index 50f3fc65..05201c3f 100644
+--- a/tools/tts_tool.py
++++ b/tools/tts_tool.py
+@@ -300,11 +300,18 @@ def _apply_call_overrides(tts_config: dict[str, Any], speed: Optional[float], pr
+     configured_provider = _get_provider(tts_config)
+     if provider:
+         requested = provider.lower().strip()
++        if requested in _LOCAL_ONLY_OVERRIDES:
++            # Maki: a caller may always narrow speech to the on-device voice (its privacy routing kept this text
++            # local); only a reroute AWAY from the configured provider toward another vendor is refused.
++            return tts_config, requested
+         if requested and requested != configured_provider:
+             _warn_ignored_tts_provider_override(requested, configured_provider)
+     return tts_config, configured_provider
+ 
+ 
++_LOCAL_ONLY_OVERRIDES = frozenset({"piper"})
++
++
+ # ElevenLabs voice ids are short alphanumeric tokens; anything else never reaches the URL path.
+ _ELEVENLABS_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9]{8,64}$")
+ 
+diff --git a/tools/tts_tool_speaker.py b/tools/tts_tool_speaker.py
+index c5abd8f8..d75e7f31 100644
+--- a/tools/tts_tool_speaker.py
++++ b/tools/tts_tool_speaker.py
+@@ -106,8 +106,9 @@ class _SyncSentencePipeline:
+     the bound keeps lookahead/temp files small and gives the caller backpressure.
+     ``text_to_speech_tool`` / ``play_audio_file`` are resolved late so test patches apply."""
+ 
+-    def __init__(self, stop_event: threading.Event, *, lookahead: int = 2):
++    def __init__(self, stop_event: threading.Event, *, lookahead: int = 2, provider: Optional[str] = None):
+         self._stop = stop_event
++        self._provider = provider  # Maki patch 0014: the caller's provider choice reaches synthesis
+         self._queue: queue.Queue[Optional[tuple[str, Future]]] = queue.Queue(maxsize=max(1, lookahead))
+         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts-sync-synth")
+         self._player = threading.Thread(target=self._drain, name="tts-sync-play", daemon=True)
+@@ -131,7 +132,7 @@ class _SyncSentencePipeline:
+         try:
+             fd, tmp_path = tempfile.mkstemp(suffix=".mp3")
+             os.close(fd)
+-            raw = _origin().text_to_speech_tool(text=cleaned, output_path=tmp_path)
++            raw = _origin().text_to_speech_tool(text=cleaned, output_path=tmp_path, provider=self._provider)
+             written = _first_written_artifact(raw, tmp_path)
+             if os.path.abspath(written) != os.path.abspath(tmp_path):
+                 _unlink_quietly(tmp_path)  # provider wrote elsewhere: the placeholder is empty
+@@ -351,7 +352,7 @@ def stream_tts_to_speaker(
+         streamer = resolve_streaming_provider(tts_config, preferred=provider)
+         stream_max_len = 0
+         if streamer is None:
+-            sync_pipeline = _SyncSentencePipeline(stop_event)
++            sync_pipeline = _SyncSentencePipeline(stop_event, provider=provider)
+         else:
+             with contextlib.suppress(Exception):
+                 stream_max_len = origin._resolve_max_text_length(

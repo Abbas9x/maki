@@ -1,0 +1,102 @@
+diff --git a/agent/turn_context.py b/agent/turn_context.py
+index 025164b7..733953d3 100644
+--- a/agent/turn_context.py
++++ b/agent/turn_context.py
+@@ -1251,7 +1251,8 @@ def build_turn_context(
+     )
+     _reset_per_turn_agent_state(agent)
+     from tools.maki_turn import begin_turn as _maki_begin_turn  # Maki patch 0005
+-    _maki_begin_turn(getattr(agent, "_maki_admission_epoch", None))  # patch 0007: epoch at admission
++    _maki_begin_turn(getattr(agent, "_maki_admission_epoch", None),  # patch 0007: epoch at admission
++                     persist_user_message if persist_user_message is not None else user_message)  # 0009
+     agent._maki_admission_epoch = None  # one turn only; a reused agent never inherits it
+ 
+     _preview_text = summarize_user_message_for_log(user_message)
+diff --git a/agent/turn_request_assembly.py b/agent/turn_request_assembly.py
+index f9803e2f..3f367014 100644
+--- a/agent/turn_request_assembly.py
++++ b/agent/turn_request_assembly.py
+@@ -208,6 +208,8 @@ def assemble_api_request(
+     # the canonical tool registry stays undecorated. Marked ``content`` becomes text
+     # blocks the whitespace pass skips, so the same row's bytes vary across turns.
+     tools_for_api = agent.tools
++    from tools.maki_turn import turn_tools as _maki_turn_tools  # Maki patch 0009: memory only when asked
++    tools_for_api = _maki_turn_tools(tools_for_api)
+     if agent._use_prompt_caching and agent.provider != "moa":
+         from agent.prompt_caching import envelope_tool_part_cache_markers_supported
+ 
+diff --git a/tools/maki_turn.py b/tools/maki_turn.py
+index 41eb9051..fb02d1e8 100644
+--- a/tools/maki_turn.py
++++ b/tools/maki_turn.py
+@@ -11,14 +11,48 @@ from __future__ import annotations
+ import contextvars
+ import json
+ import os
++import re
+ from typing import Any, Optional
+ 
+ TURN_EPOCH: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("maki_turn_epoch", default=None)
++# Patch 0009: did the USER's message for this turn ask to remember/forget something? Default False (fail closed).
++MEMORY_INTENT: contextvars.ContextVar[bool] = contextvars.ContextVar("maki_memory_intent", default=False)
++# Broad on purpose: a false positive only OFFERS the tool (writes are still staged for the user's approval);
++# a false negative refuses a wanted save. Reading the profile never needs the tool (it is in the system prompt).
++_MEMORY_ASK = re.compile(
++    r"\b(remember|forget|memori[sz]e|keep in mind|keep track of|make a note|take a note|note (that|this|down)|"
++    r"note:|jot (that |this |it )?down|(save|store|record|log) (that|this)\b|"
++    r"(my|your) (profile|memory|memories|notes)|for (future|later) reference|in (the )?future|next time|"
++    r"from now on|going forward|call me|you should know|i want you to know|don'?t (ever )?(mention|bring up))",
++    re.IGNORECASE)
+ 
+ 
+-def begin_turn(admission_epoch: Optional[int] = None) -> None:
++def _text_of(message: Any) -> str:
++    if isinstance(message, str):
++        return message
++    if isinstance(message, list):  # multimodal content parts
++        return " ".join(p.get("text", "") for p in message if isinstance(p, dict) and isinstance(p.get("text"), str))
++    return ""
++
++
++def memory_requested(message: Any) -> bool:
++    return bool(_MEMORY_ASK.search(_text_of(message)))
++
++
++def turn_tools(tools: Any) -> Any:
++    """Patch 0009: under MAKI_MEMORY_EXPLICIT_ONLY the `memory` tool is offered only on a turn whose user text asks
++    for a memory change. Live e2e: merely OFFERING it made Qwen3.5-9B call it first on a file edit (0/6), whatever
++    its description or result said; without it the same task passed 4/4. The handler refuses too (defense)."""
++    if os.environ.get("MAKI_MEMORY_EXPLICIT_ONLY") != "1" or MEMORY_INTENT.get() or not tools:
++        return tools
++    return [t for t in tools if not (isinstance(t, dict) and (t.get("function") or {}).get("name") == "memory")]
++
++
++def begin_turn(admission_epoch: Optional[int] = None, user_message: Any = None) -> None:
+     """Patch 0007: a turn the client submitted with its epoch (`maki_epoch`) is bound to THAT epoch, so a turn
+-    queued before an interruption but started after it is still stale. Without one, the epoch at turn start."""
++    queued before an interruption but started after it is still stale. Without one, the epoch at turn start.
++    Patch 0009: also records whether the user's own text asks for a memory change (see memory_tool)."""
++    MEMORY_INTENT.set(memory_requested(user_message))
+     path = os.environ.get("MAKI_EPOCH_FILE")
+     if not path:
+         return
+diff --git a/tools/memory_tool.py b/tools/memory_tool.py
+index fd33c82b..c0741fbc 100644
+--- a/tools/memory_tool.py
++++ b/tools/memory_tool.py
+@@ -277,6 +277,15 @@ def memory_tool(action: str | None = None, target: str = "memory", content: str
+         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
+     if (withdrawn := _withdraw_own_pending(action, content, old_text, operations)) is not None:
+         return withdrawn
++    if os.environ.get("MAKI_MEMORY_EXPLICIT_ONLY") == "1":  # Maki patch 0009: explicit-only, enforced in code
++        from tools.maki_turn import MEMORY_INTENT
++        if not MEMORY_INTENT.get():
++            return json.dumps({"success": False, "done": True, "refused": True,
++                               "message": "Not saved: the user's message did not ask you to remember or forget "
++                                          "anything, so memory was not changed and there is nothing to undo. Do not "
++                                          "call memory again this turn; do what the user asked now. If they did "
++                                          "want something saved, tell them to say 'remember ...'."},
++                              ensure_ascii=False)
+     token = FAILURE_CLASS.set("other")
+     try:
+         outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)

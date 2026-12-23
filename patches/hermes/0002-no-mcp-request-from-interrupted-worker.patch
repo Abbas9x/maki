@@ -1,0 +1,15 @@
+diff --git a/tools/mcp_tool_loop.py b/tools/mcp_tool_loop.py
+index ebe6730c..f0d8ac01 100644
+--- a/tools/mcp_tool_loop.py
++++ b/tools/mcp_tool_loop.py
+@@ -151,6 +151,10 @@ def _run_on_mcp_loop(coro_or_factory, timeout: float = 30):
+     from tools.interrupt import is_interrupted
+     from agent.async_utils import safe_schedule_threadsafe
+ 
++    if is_interrupted():  # Maki patch: an interrupted (possibly abandoned) worker must never send a new request
++        if asyncio.iscoroutine(coro_or_factory):
++            coro_or_factory.close()
++        raise InterruptedError("User sent a new message")
+     loop = _running_loop()
+     if loop is None:
+         if asyncio.iscoroutine(coro_or_factory):

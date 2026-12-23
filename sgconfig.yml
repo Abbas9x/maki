@@ -1,0 +1,4 @@
+ruleDirs:
+  - tools/sg/rules
+testConfigs:
+  - testDir: tools/sg/tests

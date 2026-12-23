@@ -1,0 +1,66 @@
+id: no-shell-true
+valid:
+  - subprocess.run(["notepad.exe"], check=True)
+invalid:
+  - subprocess.run(cmd, shell=True)
+---
+id: no-os-system
+valid:
+  - os.path.join("a", "b")
+invalid:
+  - os.system("start " + name)
+---
+id: hook-failure-returns-allow
+valid:
+  - |
+    try:
+        verdict = check()
+    except Exception:
+        return "denied", args
+invalid:
+  - |
+    try:
+        verdict = check()
+    except Exception:
+        return None, args
+---
+id: swallowed-exception
+valid:
+  - |
+    try:
+        x()
+    except ValueError:
+        log.error("boom")
+invalid:
+  - |
+    try:
+        x()
+    except Exception:
+        pass
+---
+id: exception-only-debug-logged
+valid:
+  - |
+    try:
+        x()
+    except Exception as e:
+        logger.debug("hook error: %s", e)
+        return deny(e)
+invalid:
+  - |
+    try:
+        x()
+    except Exception as e:
+        logger.debug("hook error: %s", e)
+---
+id: failsafe-disabled
+valid:
+  - pyautogui.FAILSAFE = True
+invalid:
+  - pyautogui.FAILSAFE = False
+---
+id: taskkill-force
+valid:
+  - cmd = ["taskkill", "/PID", str(pid)]
+invalid:
+  - cmd = 'taskkill /F /FI "WINDOWTITLE eq x*"'

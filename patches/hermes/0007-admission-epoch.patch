@@ -1,0 +1,126 @@
+diff --git a/agent/turn_context.py b/agent/turn_context.py
+--- a/agent/turn_context.py
++++ b/agent/turn_context.py
+@@ -1251,7 +1251,8 @@
+     )
+     _reset_per_turn_agent_state(agent)
+     from tools.maki_turn import begin_turn as _maki_begin_turn  # Maki patch 0005
+-    _maki_begin_turn()
++    _maki_begin_turn(getattr(agent, "_maki_admission_epoch", None))  # patch 0007: epoch at admission
++    agent._maki_admission_epoch = None  # one turn only; a reused agent never inherits it
+ 
+     _preview_text = summarize_user_message_for_log(user_message)
+     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
+diff --git a/gateway/session_authority.py b/gateway/session_authority.py
+--- a/gateway/session_authority.py
++++ b/gateway/session_authority.py
+@@ -727,7 +727,7 @@
+         self._require_admission_open(queue_only=queue_only)
+         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
+                 'text', 'attachments', 'finite', 'unattended', 'surface', 'voice_context', 'interrupted',
+-                'voice_turn', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override', 'clarify_batch'}
++                'voice_turn', 'maki_epoch', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override', 'clarify_batch'}
+                 or not isinstance(request.payload['text'], str)):
+             raise RuntimeStoreError('invalid_params')
+         from gateway.session_ingress_media import admit_attachments
+diff --git a/gateway/session_controls.py b/gateway/session_controls.py
+--- a/gateway/session_controls.py
++++ b/gateway/session_controls.py
+@@ -866,7 +866,7 @@
+         if ref.session_id not in self.subscriptions:
+             raise RuntimeStoreError('permission_denied')
+         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
+-                                   'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
++                                   'surface', 'voice_context', 'interrupted', 'voice_turn', 'maki_epoch', 'display_kind', 'title_preview',
+                                    'turn_author', 'api_text', 'model_override', 'clarify_batch'}
+         if forbidden:
+             raise RuntimeStoreError('invalid_params')
+diff --git a/gateway/session_surface.py b/gateway/session_surface.py
+--- a/gateway/session_surface.py
++++ b/gateway/session_surface.py
+@@ -12,7 +12,7 @@
+ 
+ SURFACES = frozenset({'hud', 'voice-live'})
+ _VOICE_CONTEXT_LIMIT = 6000
+-_SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn')
++_SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'maki_epoch')
+ _surface_turn = ContextVar('surface_turn', default=None)
+ 
+ 
+@@ -24,7 +24,7 @@
+ def admit_surface(params):
+     """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` -> committed ``surface_v1``
+     (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode turn: it runs on ``auxiliary.voice_chat``."""
+-    surface, context, interrupted, voice_turn = (params.get(key) for key in _SUBMIT_FIELDS)
++    surface, context, interrupted, voice_turn, maki_epoch = (params.get(key) for key in _SUBMIT_FIELDS)
+     if surface is not None and surface not in SURFACES:
+         raise RuntimeStoreError('invalid_params')
+     # The spoken transcript only makes sense for a live-voice delegation; anywhere else it is
+@@ -32,6 +32,10 @@
+     if context is not None and (surface != 'voice-live' or not isinstance(context, str)):
+         raise RuntimeStoreError('invalid_params')
+     if any(flag is not None and type(flag) is not bool for flag in (interrupted, voice_turn)):
++        raise RuntimeStoreError('invalid_params')
++    # Maki patch 0007: the client's interrupt epoch at SUBMIT time (the turn is bound to it, not to the epoch
++    # when the queued turn happens to start).
++    if maki_epoch is not None and (type(maki_epoch) is not int or maki_epoch < 0):
+         raise RuntimeStoreError('invalid_params')
+     committed = {}
+     if surface:
+@@ -42,6 +46,8 @@
+         committed['interrupted'] = True
+     if voice_turn:
+         committed['voice_turn'] = True
++    if maki_epoch is not None:
++        committed['maki_epoch'] = maki_epoch
+     return {'surface_v1': committed} if committed else {}
+ 
+ 
+@@ -108,5 +114,6 @@
+     that ride the current user message (never the system prompt). Assigned unconditionally so a
+     reused agent never replays a stale note or route."""
+     agent._voice_turn_pending = bool(voice_turn) or surface_voice_turn()
++    agent._maki_admission_epoch = (_surface_turn.get() or {}).get('maki_epoch')  # Maki patch 0007
+     agent._gateway_turn_context_notes = '\n\n'.join(
+         note for note in (*notes, surface_turn_note(agent)) if note)
+diff --git a/tools/maki_turn.py b/tools/maki_turn.py
+--- a/tools/maki_turn.py
++++ b/tools/maki_turn.py
+@@ -16,9 +16,14 @@
+ TURN_EPOCH: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("maki_turn_epoch", default=None)
+ 
+ 
+-def begin_turn() -> None:
++def begin_turn(admission_epoch: Optional[int] = None) -> None:
++    """Patch 0007: a turn the client submitted with its epoch (`maki_epoch`) is bound to THAT epoch, so a turn
++    queued before an interruption but started after it is still stale. Without one, the epoch at turn start."""
+     path = os.environ.get("MAKI_EPOCH_FILE")
+     if not path:
++        return
++    if type(admission_epoch) is int and admission_epoch >= 0:
++        TURN_EPOCH.set(admission_epoch)
+         return
+     try:
+         with open(path, encoding="utf-8") as f:
+diff --git a/tui_gateway/contracts/canonical_sessions.py b/tui_gateway/contracts/canonical_sessions.py
+--- a/tui_gateway/contracts/canonical_sessions.py
++++ b/tui_gateway/contracts/canonical_sessions.py
+@@ -258,6 +258,7 @@
+     voice_context: str | None = None
+     interrupted: bool = False
+     voice_turn: bool = False
++    maki_epoch: int | None = None  # Maki patch 0007: interrupt epoch at submit
+     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
+     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
+     # titler input only, never model input.
+diff --git a/tui_gateway/contracts/prompt_voice.py b/tui_gateway/contracts/prompt_voice.py
+--- a/tui_gateway/contracts/prompt_voice.py
++++ b/tui_gateway/contracts/prompt_voice.py
+@@ -36,6 +36,7 @@
+     surface: str | None = None  # a ClientSurface value; unknown values clear the surface
+     voice_context: str | None = None  # recent spoken transcript, model input only (voice-live)
+     voice_turn: bool | None = None  # a spoken voice-conversation turn: runs on auxiliary.voice_chat
++    maki_epoch: int | None = None  # Maki patch 0007: interrupt epoch at submit (validated at admission)
+     # Desktop-generated large-paste preview (first ~1000 chars); TITLE input only, never the model turn.
+     title_preview: str | None = None
+     truncate_before_user_ordinal: int | None = None

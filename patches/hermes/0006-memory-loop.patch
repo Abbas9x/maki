@@ -1,0 +1,175 @@
+diff --git a/agent/system_prompt.py b/agent/system_prompt.py
+index 3b946fad..49d649d4 100644
+--- a/agent/system_prompt.py
++++ b/agent/system_prompt.py
+@@ -290,6 +290,12 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
+             getattr(agent, "_user_profile_enabled", True),
+             skill_manage_available="skill_manage" in names,
+         )
++        if os.environ.get("MAKI_MEMORY_EXPLICIT_ONLY") == "1":  # Maki patch 0006: no proactive saves
++            memory_guidance = (
++                "You have a persistent user profile (the memory tool, target='user'). Use it ONLY when the user "
++                "explicitly asks you to remember or forget something, once per fact. Saves wait for the user's "
++                "approval; never save on your own initiative, never save the current request or task."
++            )
+     # Kanban lifecycle: resolved once at __init__ (_kanban_worker_guidance);
+     # fallback paths must also limit task protocol guidance to dispatcher workers.
+     _kanban_guidance = getattr(agent, "_kanban_worker_guidance", None)
+diff --git a/agent/tool_guardrails.py b/agent/tool_guardrails.py
+index aa35790f..bb9bc088 100644
+--- a/agent/tool_guardrails.py
++++ b/agent/tool_guardrails.py
+@@ -63,8 +63,9 @@ FAILURE_TOLERANT_TOOL_NAMES = frozenset({
+ PROGRESS_RESET_TOOL_NAMES = frozenset({
+     "write_file", "patch", "terminal", "execute_code", "browser_click", "browser_type", "browser_press",
+     "browser_navigate", "process_manage", "process", "delegate_task", "send_message", "cronjob",
+-    "cronjob_manage", "todo", "todo_list", "memory", "skill_manage",
+-})
++    "cronjob_manage", "todo", "todo_list", "skill_manage",
++})  # Maki patch 0006: not "memory" — with write_approval a "successful" memory call only STAGES a request,
++#     so alternating staged adds with failing removes must not reset the failure count (observed 30-call loops)
+ 
+ _BOOL_FIELDS = ("warnings_enabled", "hard_stop_enabled", "non_interactive_hard_stop_enabled")
+ # Threshold field -> (nested section, nested key). The flat legacy key is the field name itself.
+@@ -105,6 +106,7 @@ class LoopCapConfig:
+ 
+     max_web_searches: int = _DEFAULT_MAX_WEB_SEARCHES_PER_TURN
+     max_subagents: int = _DEFAULT_MAX_SUBAGENTS_PER_TURN
++    max_memory_calls: int = 0  # Maki patch 0006 (0 = off; Maki sets it)
+ 
+     @classmethod
+     def from_mapping(cls, data: Mapping[str, Any] | None) -> LoopCapConfig:
+@@ -282,6 +284,10 @@ _DECISION_MESSAGES: dict[str, str] = {
+         "Blocked web_search: this turn has already made {cap} web searches, the per-turn limit. "
+         "This looks like a runaway search loop. Work with the results you already have and give the user your answer."
+     ),
++    "loop_memory_cap": (
++        "Blocked memory: this turn already made {cap} memory calls, the per-turn limit. Memory requests wait "
++        "for the user's approval; nothing more to do. Stop calling memory and continue with the user's request."
++    ),
+     "loop_subagent_cap": (
+         "Blocked delegate_task: this turn has already spawned {count} subagents (limit {cap}). "
+         "This looks like a runaway delegation loop. Finish the work with the results you have and answer the user."
+@@ -306,6 +312,7 @@ _IDENTICAL_CYCLE_NOTICE = (
+ _LOOP_CAPS: dict[str, tuple[str, str, str]] = {
+     "web_search": ("max_web_searches", "_turn_web_search_count", "loop_web_search_cap"),
+     "delegate_task": ("max_subagents", "_turn_subagent_count", "loop_subagent_cap"),
++    "memory": ("max_memory_calls", "_turn_memory_count", "loop_memory_cap"),  # Maki patch 0006
+ }
+ 
+ 
+@@ -342,6 +349,7 @@ class ToolCallGuardrailController:
+         self._persisted_result_paths: dict[str, str] = {}
+         self._turn_web_search_count = 0
+         self._turn_subagent_count = 0
++        self._turn_memory_count = 0
+ 
+     @property
+     def halt_decision(self) -> ToolGuardrailDecision | None:
+@@ -566,7 +574,7 @@ class ToolCallGuardrailController:
+             return None
+         cap_field, count_attr, code = spec
+         cap, count = getattr(self.config.loop_caps, cap_field), getattr(self, count_attr)
+-        increment = 1 if tool_name == "web_search" else (_subagent_spawn_count(args) if cap else 0)
++        increment = 1 if tool_name in ("web_search", "memory") else (_subagent_spawn_count(args) if cap else 0)
+         if increment and cap and count >= cap:
+             return self._decide("block", code, tool_name, count, signature, cap=cap)
+         setattr(self, count_attr, count + increment)
+diff --git a/tools/memory_tool.py b/tools/memory_tool.py
+index fcab564..fd33c82 100644
+--- a/tools/memory_tool.py
++++ b/tools/memory_tool.py
+@@ -7,6 +7,7 @@ Single `memory` tool: add/patch/remove or a batch `operations` list."""
+ import copy
+ import json
+ import logging
++import os
+ from contextvars import ContextVar
+ from pathlib import Path
+ from hermes_constants import get_hermes_home
+@@ -81,6 +82,43 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
+     return None if result.get("success") else json.dumps(result, ensure_ascii=False)
+ 
+ 
++def _withdraw_own_pending(action: Any, content: Any, old_text: Any, operations: Any) -> Optional[str]:
++    """Maki patch 0006: a 'remove' naming text that exists only in a write still WAITING for approval withdraws
++    that pending write (it was never saved, so a normal remove can only fail). Live e2e: a 9B model staged
++    "User asked to change greet.py..." and then looped trying to remove it instead of editing the file.
++    Only discards pending records (never touches saved memory); anything else returns None -> normal path."""
++    if os.environ.get("MAKI_MEMORY_EXPLICIT_ONLY") != "1":
++        return None
++    ops = operations if isinstance(operations, list) and operations else [
++        {"action": action, "content": content, "old_text": old_text}]
++    texts = []
++    for op in ops:
++        if not isinstance(op, dict) or op.get("action") != "remove":
++            return None
++        t = op.get("old_text") or op.get("content")
++        if not isinstance(t, str) or len(t.strip()) < 8:
++            return None
++        texts.append(t.strip())
++    try:
++        from tools import write_approval as wa
++        pending = wa.list_pending(wa.MEMORY)
++    except Exception:  # noqa: BLE001 — normal path decides
++        return None
++    hits = []
++    for t in texts:
++        match = [p for p in pending if t in json.dumps(p.get("payload", {}), ensure_ascii=False)
++                 and all(o.get("action") == "add" for o in (p.get("payload", {}).get("operations") or [p["payload"]]))]
++        if not match:
++            return None  # names saved memory (or nothing): the normal remove path handles it
++        hits += match
++    for p in hits:
++        wa.discard_pending(wa.MEMORY, p["id"])
++    return json.dumps({"success": True, "done": True, "withdrawn": [p["id"] for p in hits],
++                       "message": "Withdrawn: that save was still waiting for approval and is now cancelled; "
++                                  "memory is unchanged. Do not call memory again. Continue with the user's request."},
++                      ensure_ascii=False)
++
++
+ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[str, Any]) -> Optional[str]:
+     """JSON tool-result string when the write must NOT proceed (blocked or staged
+     for approval), None to proceed. Fails open if the gate module can't load."""
+@@ -97,8 +135,18 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
+     if (unmatched := _pin_matched_entries(store, payload)) is not None:
+         return unmatched
+     FAILURE_CLASS.set("staged")
++    # Maki patch 0006: the message sends the model back to the user's request (live e2e: "Tell the user you've
++    # asked to remember it" pulled a 9B model into removing its own staged entry instead of doing the edit asked).
++    done = ("Staged for the user's approval (they review it later; nothing in memory changed). Memory is finished: "
++            "do not call memory again. Continue with the user's actual request now, if it asked for anything else.")
++    # Maki patch 0006: an identical write already waiting for approval is not staged again (a small model
++    # retried one staged add 28 times, reading "not yet saved" as a failure).
++    for pending in wa.list_pending(wa.MEMORY):
++        if pending.get("payload") == payload:
++            return json.dumps({"success": True, "done": True, "staged": True, "pending_id": pending.get("id"),
++                               "message": "Already waiting for the user's approval. " + done}, ensure_ascii=False)
+     record = wa.stage_write(wa.MEMORY, payload, summary=f"{summary}: {detail[:120]}", origin=wa.current_origin())
+-    return json.dumps({"success": True, "staged": True, "pending_id": record["id"], "message": decision.message},
++    return json.dumps({"success": True, "done": True, "staged": True, "pending_id": record["id"], "message": done},
+                       ensure_ascii=False)
+ 
+ 
+@@ -227,6 +275,8 @@ def memory_tool(action: str | None = None, target: str = "memory", content: str
+     aliases ``content``."""
+     if store is None:
+         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
++    if (withdrawn := _withdraw_own_pending(action, content, old_text, operations)) is not None:
++        return withdrawn
+     token = FAILURE_CLASS.set("other")
+     try:
+         outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
+@@ -460,6 +510,12 @@ def _build_memory_schema_overrides() -> dict[str, Any]:
+         description = description.replace(
+             "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
+             "notes (environment, conventions, tool quirks, lessons).", replacement)
++    if os.environ.get("MAKI_MEMORY_EXPLICIT_ONLY") == "1":  # Maki patch 0006: no proactive saves
++        description = (
++            "Save or forget a fact in the user's persistent profile. Call it ONLY when the user explicitly asks you "
++            "to remember or forget something ('remember that...', 'forget...'). NEVER for a task request (files, "
++            "code, edits, searches, apps), never for preferences you infer, never to undo your own earlier call. "
++            "One call per request: the result means the change waits for the user's approval; do not call again.")
+     return {"description": description, "parameters": parameters}
+ 
+ 

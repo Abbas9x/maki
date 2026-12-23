@@ -1,0 +1,66 @@
+diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
+index 152d39fc..888eb71d 100644
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -2451,7 +2451,7 @@ def switch_model(
+ 
+ 
+ def _pre_tool_block_message(agent, function_name, function_args, effective_task_id, tool_call_id, middleware_trace):
+-    """Plugin pre-tool-call hook verdict: ``(block_message, function_args)``; failures never block."""
++    """Plugin pre-tool-call hook verdict: ``(block_message, function_args)``; dispatch failures block (MAKI PATCH 0001)."""
+     try:
+         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+         block_message, modified_args = _dispatch_pre_tool_call_hooks(
+@@ -2462,8 +2462,9 @@ def _pre_tool_block_message(agent, function_name, function_args, effective_task_
+             middleware_trace=list(middleware_trace),
+         )
+         return block_message, (modified_args if modified_args is not None else function_args)
+-    except Exception:
+-        return None, function_args
++    except Exception as e:  # MAKI PATCH 0001: an outer dispatch failure blocks (fail-closed)
++        logger.warning("pre_tool_call dispatch failed for %s; blocking: %s", function_name, e)
++        return f"Blocked: pre_tool_call policy dispatch failed ({type(e).__name__}); failing closed.", function_args
+ 
+ 
+ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_id: str,
+diff --git a/agent/tool_executor.py b/agent/tool_executor.py
+index 089512eb..6ee3bb0c 100644
+--- a/agent/tool_executor.py
++++ b/agent/tool_executor.py
+@@ -663,7 +663,7 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
+ 
+ def _pre_tool_block(agent, ref: _ToolCallRef):
+     """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
+-    hook-modified args applied. Hook failures never block."""
++    hook-modified args applied. MAKI PATCH 0001: an outer dispatch failure blocks (fail-closed)."""
+     try:
+         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+ 
+@@ -674,8 +674,9 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
+             middleware_trace=list(ref.trace),
+         )
+         return block_msg, (ref.args if modified_args is None else modified_args)
+-    except Exception:
+-        return None, ref.args
++    except Exception as e:
++        logger.warning("pre_tool_call dispatch failed for %s; blocking: %s", ref.name, e)
++        return f"Blocked: pre_tool_call policy dispatch failed ({type(e).__name__}); failing closed.", ref.args
+ 
+ 
+ def _dispatch_authorized_once(
+diff --git a/model_tools.py b/model_tools.py
+index b9cb8306..bcb59aa8 100644
+--- a/model_tools.py
++++ b/model_tools.py
+@@ -811,7 +811,10 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
+             if modified_args is not None:
+                 function_args = modified_args
+         except Exception as _hook_err:
+-            logger.debug("pre_tool_call hook error: %s", _hook_err)
++            # MAKI PATCH 0001 (fail-closed): an outer dispatch failure must block, not silently allow.
++            logger.warning("pre_tool_call dispatch failed for %s; blocking: %s", function_name, _hook_err)
++            block_message = (f"Blocked: pre_tool_call policy dispatch failed ({type(_hook_err).__name__}); "
++                             "failing closed.")
+         if block_message is not None:
+             return function_args, (tool_error(block_message), "plugin_block", block_message)
+ 

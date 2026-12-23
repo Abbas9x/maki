@@ -1,0 +1,60 @@
+id: no-shell-true
+language: python
+severity: error
+message: subprocess call with shell=True (V20 command-injection class). Use list-form args.
+rule:
+  kind: call
+  has:
+    stopBy: end
+    kind: keyword_argument
+    regex: '^shell\s*=\s*True$'
+---
+id: no-os-system
+language: python
+severity: error
+message: os.system/os.popen runs a shell string. Use subprocess with list args.
+rule:
+  any:
+    - pattern: os.system($$$)
+    - pattern: os.popen($$$)
+---
+id: hook-failure-returns-allow
+language: python
+severity: error
+message: Exception handler returns (None, ...) — in a policy/hook path this means "no block" (fail-open). Deny on error instead.
+rule:
+  kind: except_clause
+  has:
+    stopBy: end
+    pattern: return None, $ARG
+---
+id: swallowed-exception
+language: python
+severity: warning
+message: Exception swallowed with bare pass. Log it and fail closed in security paths.
+rule:
+  kind: except_clause
+  regex: '^except[^:]*:\s*pass\s*$'
+---
+id: exception-only-debug-logged
+language: python
+severity: warning
+message: Exception only debug-logged, then execution continues. In a policy/hook path this is fail-open.
+rule:
+  kind: except_clause
+  regex: '^except[^:]*:\s*(logger|log|logging)\.(debug|info)\([^\n]*\)\s*$'
+---
+id: failsafe-disabled
+language: python
+severity: error
+message: PyAutoGUI/pydirectinput FAILSAFE disabled (V20 defect #6).
+rule:
+  pattern: $M.FAILSAFE = False
+---
+id: taskkill-force
+language: python
+severity: warning
+message: Force-kill command string. Require exact process match and graceful WM_CLOSE first.
+rule:
+  kind: string
+  regex: '(?i)taskkill[^\n]*/F'

@@ -1,0 +1,22 @@
+diff --git a/tools/maki_turn.py b/tools/maki_turn.py
+index b5a69c3..41eb905 100644
+--- a/tools/maki_turn.py
++++ b/tools/maki_turn.py
+@@ -22,15 +22,13 @@ def begin_turn(admission_epoch: Optional[int] = None) -> None:
+     path = os.environ.get("MAKI_EPOCH_FILE")
+     if not path:
+         return
+-    if type(admission_epoch) is int and admission_epoch >= 0:
++    if type(admission_epoch) is int and admission_epoch > 0:
+         TURN_EPOCH.set(admission_epoch)
+         return
+     try:
+         with open(path, encoding="utf-8") as f:
+             TURN_EPOCH.set(int(json.load(f)["epoch"]))
+-    except FileNotFoundError:
+-        TURN_EPOCH.set(0)  # no interruption has happened yet
+-    except Exception:
++    except Exception:  # missing (patch 0008: never "0", which a deleted file would match again) or unreadable
+         TURN_EPOCH.set(None)
+ 
+ 

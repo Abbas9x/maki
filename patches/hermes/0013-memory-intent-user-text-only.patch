@@ -1,0 +1,31 @@
+--- a/tools/maki_turn.py
++++ b/tools/maki_turn.py
+@@ -23,7 +23,7 @@
+ # a false negative refuses a wanted save. Reading the profile never needs the tool (it is in the system prompt).
+ _MEMORY_ASK = re.compile(
+     r"\b(remember|forget|memori[sz]e|keep in mind|keep track of|make a note|take a note|note (that|this|down)|"
+-    r"note:|jot (that |this |it )?down|(save|store|record|log) (that|this)\b|"
++    r"note:|jot (that |this |it )?down|(save|store|record|log) (that|this)\b(?!\s+(as|to|in|into|under)\b)|"
+     r"(my|your) (profile|memory|memories|notes)|for (future|later) reference|in (the )?future|next time|"
+     r"from now on|going forward|call me|you should know|i want you to know|don'?t (ever )?(mention|bring up))",
+     re.IGNORECASE)
+@@ -37,8 +37,18 @@
+     return ""
+
+
++# Patch 0013: Maki's controller prepends its own notes (handoff, recovery, stop) to a turn's text inside these
++# markers. Their wording is not the user's, so it never counts as a memory request (live: the handoff note's
++# "the text after this note:" matched `note:` and offered `memory` on every delegated task -> a memory loop).
++_CONTROLLER_NOTE = re.compile("\u27e6maki-controller\u27e7.*?\u27e6/maki-controller\u27e7", re.DOTALL)
++# Quoted text is content the user wants typed / written / searched ("type 'next time bring the charger'"), not
++# their instruction to Maki (live: the quote's "next time" offered memory on a file task -> a memory loop).
++# Apostrophes inside words (don't, user's) are not quotes: an opening quote must not follow a letter or digit.
++_QUOTED = re.compile(r"(?<![\w'])'[^'\n]+'(?!\w)|\"[^\"\n]+\"|“[^”\n]*”|‘[^’\n]*’")
++
++
+ def memory_requested(message: Any) -> bool:
+-    return bool(_MEMORY_ASK.search(_text_of(message)))
++    return bool(_MEMORY_ASK.search(_QUOTED.sub(" ", _CONTROLLER_NOTE.sub(" ", _text_of(message)))))
+ 
+ 
+ def turn_tools(tools: Any) -> Any:

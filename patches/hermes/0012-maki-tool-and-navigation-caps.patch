@@ -1,0 +1,90 @@
+diff --git a/agent/tool_guardrails.py b/agent/tool_guardrails.py
+--- a/agent/tool_guardrails.py
++++ b/agent/tool_guardrails.py
+@@ -9,6 +9,7 @@
+ 
+ import hashlib
+ import json
++import threading
+ from collections import deque
+ from dataclasses import asdict, dataclass, field, fields
+ from typing import Any, Mapping
+@@ -107,6 +108,10 @@
+     max_web_searches: int = _DEFAULT_MAX_WEB_SEARCHES_PER_TURN
+     max_subagents: int = _DEFAULT_MAX_SUBAGENTS_PER_TURN
+     max_memory_calls: int = 0  # Maki patch 0006 (0 = off; Maki sets it)
++    # Maki patch 0012 (0 = off): every tool call this turn, and page loads (MCP *__browser_open / *__browser_back,
++    # browser_navigate). Exploration with varying arguments never trips the identical-call guards above.
++    max_tool_calls: int = 0
++    max_navigations: int = 0
+ 
+     @classmethod
+     def from_mapping(cls, data: Mapping[str, Any] | None) -> LoopCapConfig:
+@@ -288,6 +293,15 @@
+         "Blocked memory: this turn already made {cap} memory calls, the per-turn limit. Memory requests wait "
+         "for the user's approval; nothing more to do. Stop calling memory and continue with the user's request."
+     ),
++    "loop_tool_call_cap": (
++        "Blocked {tool_name}: this turn already made {cap} tool calls, the per-turn limit. Stop calling tools. "
++        "Tell the user what you did, what you verified, and what is still not done or could not be found."
++    ),
++    "loop_navigation_cap": (
++        "Blocked {tool_name}: this turn already loaded {cap} pages, the per-turn limit. If the information "
++        "was not on the pages you read, it is probably not available there: tell the user what you found and "
++        "what you could not find instead of opening more pages."
++    ),
+     "loop_subagent_cap": (
+         "Blocked delegate_task: this turn has already spawned {count} subagents (limit {cap}). "
+         "This looks like a runaway delegation loop. Finish the work with the results you have and answer the user."
+@@ -316,6 +330,22 @@
+ }
+ 
+ 
++_MAKI_CAP_LOCK = threading.RLock()
++
++
++def _maki_caps(caps: "LoopCapConfig") -> tuple[int, int]:
++    """Maki patch 0012: the smallest non-zero of config.yaml and Maki's policy file, so a broken config.yaml
++    cannot switch the ceilings off."""
++    from tools.hosted_tool_policy import maki_policy
++    pol = (maki_policy() or {}).get("loop_caps", {})
++
++    def pick(cfg: int, key: str) -> int:
++        v = pol.get(key)
++        vals = [x for x in (cfg, v if isinstance(v, int) and not isinstance(v, bool) else 0) if x > 0]
++        return min(vals) if vals else 0
++    return pick(caps.max_tool_calls, "max_tool_calls"), pick(caps.max_navigations, "max_navigations")
++
++
+ class ToolCallGuardrailController:
+     """Per-turn controller for repeated failed/non-progressing tool calls."""
+ 
+@@ -350,6 +380,8 @@
+         self._turn_web_search_count = 0
+         self._turn_subagent_count = 0
+         self._turn_memory_count = 0
++        self._turn_tool_call_count = 0  # Maki patch 0012
++        self._turn_navigation_count = 0
+ 
+     @property
+     def halt_decision(self) -> ToolGuardrailDecision | None:
+@@ -569,6 +601,19 @@
+     ) -> ToolGuardrailDecision | None:
+         """Block once a per-turn cap is reached (BEFORE the call, so the (cap+1)-th is refused), else advance
+         the counter and return None. delegate_task control actions spawn nothing and keep working after the cap."""
++        with _MAKI_CAP_LOCK:  # Maki patch 0012: total and page-load ceilings; parallel workers can't overshoot
++            max_calls, max_nav = _maki_caps(self.config.loop_caps)
++            if max_calls:
++                if self._turn_tool_call_count >= max_calls:
++                    return self._decide("block", "loop_tool_call_cap", tool_name, self._turn_tool_call_count,
++                                        signature, cap=max_calls)
++                self._turn_tool_call_count += 1
++            if max_nav and (tool_name == "browser_navigate"
++                            or tool_name.endswith(("__browser_open", "__browser_back"))):
++                if self._turn_navigation_count >= max_nav:
++                    return self._decide("block", "loop_navigation_cap", tool_name, self._turn_navigation_count,
++                                        signature, cap=max_nav)
++                self._turn_navigation_count += 1
+         spec = _LOOP_CAPS.get(tool_name)
+         if spec is None:
+             return None

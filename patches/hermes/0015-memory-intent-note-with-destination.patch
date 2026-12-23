@@ -1,0 +1,20 @@
+diff --git a/tools/maki_turn.py b/tools/maki_turn.py
+--- a/tools/maki_turn.py
++++ b/tools/maki_turn.py
+@@ -21,9 +21,14 @@
+ MEMORY_INTENT: contextvars.ContextVar[bool] = contextvars.ContextVar("maki_memory_intent", default=False)
+ # Broad on purpose: a false positive only OFFERS the tool (writes are still staged for the user's approval);
+ # a false negative refuses a wanted save. Reading the profile never needs the tool (it is in the system prompt).
++# Patch 0015: "note down / jot down / make a note" with a place to write it ("in Jotter", "into a file", "as
++# plants.txt") is an app/file task, not memory (live 5 Dec: offering memory there looped both brains on it).
++_ELSEWHERE = (r"(?![^.?!\n]*\b(?:in|into|as)\s+(?:the\s+|my\s+|a\s+|an\s+)?"
++              r"(?:(?-i:[A-Z])\w+|\w+\.\w{1,5}\b|(?:text\s+)?file\b|document\b|app\b))")
+ _MEMORY_ASK = re.compile(
+-    r"\b(remember|forget|memori[sz]e|keep in mind|keep track of|make a note|take a note|note (that|this|down)|"
+-    r"note:|jot (that |this |it )?down|(save|store|record|log) (that|this)\b(?!\s+(as|to|in|into|under)\b)|"
++    r"\b(remember|forget|memori[sz]e|keep in mind|keep track of|note (that|this)|"
++    r"(?:(make|take) a note|note down|jot (that |this |it )?down)" + _ELSEWHERE + "|"
++    r"note:|(save|store|record|log) (that|this)\b(?!\s+(as|to|in|into|under)\b)|"
+     r"(my|your) (profile|memory|memories|notes)|for (future|later) reference|in (the )?future|next time|"
+     r"from now on|going forward|call me|you should know|i want you to know|don'?t (ever )?(mention|bring up))",
+     re.IGNORECASE)

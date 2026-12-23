@@ -1,0 +1,21 @@
+{
+  "include": [
+    "src",
+    "tests",
+    "tools"
+  ],
+  "exclude": [
+    "vendor",
+    "**/.venv",
+    "**/__pycache__",
+    "tools/sg/tests"
+  ],
+  "pythonVersion": "3.14",
+  "typeCheckingMode": "standard",
+  "reportMissingImports": "warning",
+  "venvPath": ".",
+  "venv": ".venv",
+  "extraPaths": [
+    "vendor/hermes-agent"
+  ]
+}

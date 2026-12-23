@@ -1,0 +1,67 @@
+diff --git a/tools/hosted_tool_policy.py b/tools/hosted_tool_policy.py
+--- a/tools/hosted_tool_policy.py
++++ b/tools/hosted_tool_policy.py
+@@ -80,9 +80,63 @@
+             f"{', '.join(sorted(HOSTED_TOOL_ALLOWLIST))}, all run in its own sandbox.")
+ 
+ 
++MAKI_POLICY_FILE = "maki-policy.json"
++_MAKI_DENY_ALL: dict = {"allow": [], "loop_caps": {}}
++_maki_cache: dict = {}
++
++
++def maki_policy() -> Optional[dict]:
++    """Maki's tool policy, or ``None`` for plain Hermes. ``<HERMES_HOME>/maki-policy.json`` (written by Maki's
++    launcher, never from config.yaml) is authoritative: {"allow": [names or "prefix*"], "loop_caps": {...}}. So a
++    gateway started any other way, or a planted ``.env``, cannot widen it. An unreadable or malformed file denies
++    every tool. ``MAKI_TOOL_ALLOWLIST`` in the environment marks a Maki process: set but without the file, every
++    tool is denied. Neither present: ``None`` (plain Hermes is unchanged)."""
++    import json
++    import os
++    from hermes_constants import get_hermes_home
++    path = get_hermes_home() / MAKI_POLICY_FILE
++    try:
++        st = path.stat()
++    except FileNotFoundError:
++        return dict(_MAKI_DENY_ALL) if "MAKI_TOOL_ALLOWLIST" in os.environ else None
++    except OSError:
++        return dict(_MAKI_DENY_ALL)
++    key = (str(path), st.st_mtime_ns, st.st_size)
++    if _maki_cache.get("key") != key:
++        try:
++            data = json.loads(path.read_text(encoding="utf-8"))
++            ok = (isinstance(data, dict) and isinstance(data.get("allow"), list)
++                  and all(isinstance(x, str) for x in data["allow"])
++                  and isinstance(data.get("loop_caps", {}), dict))
++        except (OSError, ValueError):
++            ok, data = False, None
++        _maki_cache.update(key=key, policy=data if ok else dict(_MAKI_DENY_ALL))
++    return _maki_cache["policy"]
++
++
++def _maki_allowed(tool_name: str, pat: str) -> bool:
++    if pat.endswith("*"):  # prefix: the rest must be one plain name (no "_x" or "a__b" from another MCP server)
++        rest = tool_name[len(pat) - 1:] if tool_name.startswith(pat[:-1]) else ""
++        return bool(rest) and not rest.startswith("_") and "__" not in rest
++    return tool_name == pat
++
++
++def _maki_local_refusal(tool_name: str) -> Optional[str]:
++    """Maki: with a Maki policy in force, only its listed tools run or are advertised. A missing, empty or
++    corrupt config.yaml therefore cannot re-enable Hermes' default terminal/file/code toolsets."""
++    policy = maki_policy()
++    if policy is None:
++        return None
++    if any(_maki_allowed(tool_name, p.strip()) for p in policy["allow"] if p.strip()):
++        return None
++    return f"{tool_name} is not available in Maki: only Maki's own tools are enabled (fail-closed allowlist)."
++
++
+ def hosted_tool_refusal(tool_name: str) -> Optional[str]:
+     """Why a hosted scope may not run *tool_name*, or ``None``. Always ``None`` outside a hosted scope,
+     where the allowlist is not consulted."""
++    if refusal := _maki_local_refusal(tool_name):
++        return refusal
+     if not _hosted() or tool_name in HOSTED_TOOL_ALLOWLIST:
+         return None
+     return _message(tool_name, "only tools that act solely through the agent's sandbox are enabled")

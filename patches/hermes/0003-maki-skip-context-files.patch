@@ -1,0 +1,13 @@
+diff --git a/agent/agent_init.py b/agent/agent_init.py
+index 52e11d4b..659e656e 100644
+--- a/agent/agent_init.py
++++ b/agent/agent_init.py
+@@ -2094,6 +2094,8 @@ def init_agent(
+ ):
+     from agent.safe_worker_policy import safe_worker_enabled
+ 
++    if os.environ.get("MAKI_SKIP_CONTEXT_FILES") == "1":  # Maki patch: no AGENTS.md/CLAUDE.md from cwd or tool
++        skip_context_files, load_soul_identity = True, True  # paths (incl. subdirectory hints); SOUL.md persona kept
+     if safe_worker_enabled():
+         skip_context_files = skip_memory = skip_background_review = True
+         load_soul_identity = False

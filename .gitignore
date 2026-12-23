@@ -1,46 +1,30 @@
-# ── Secrets — NEVER commit ───────────────────────────────────────────────────
+# secrets
 .env
-.env.local
-*.key
+.env.*
 *.pem
-*credentials*
-*secret*
+*.key
 
-# ── Virtual environment ──────────────────────────────────────────────────────
+# Python and tool caches
 .venv/
-venv/
-env/
-
-# ── Python caches ────────────────────────────────────────────────────────────
+.uv/
+.tools/
 __pycache__/
-*.py[cod]
-*$py.class
-*.so
+*.pyc
 .pytest_cache/
-.mypy_cache/
+.pytest-tmp/
 .ruff_cache/
+.hypothesis/
 
-# ── Large model weights (download separately, see README) ───────────────────
+# local state, conversations, logs and downloads: never committed
+.maki-home/
+.maki-eval-home/
+.runtime/
+workspace/
 models/
-*.onnx
+vendor/
+bench-results/
 *.gguf
-*.bin
 *.safetensors
-
-# ── Logs & personal/runtime data ─────────────────────────────────────────────
-logs/
 *.log
-*.jsonl
-
-# ── Local tooling / IDE / session ────────────────────────────────────────────
-.claude/
-.idea/
-.vscode/
-*.swp
-.DS_Store
-Thumbs.db
-
-# ── Build / dist ─────────────────────────────────────────────────────────────
-build/
-dist/
-*.egg-info/
+*.db
+config/SECURITY_GATE_CLEARED

@@ -1,0 +1,55 @@
+diff --git a/agent/turn_context.py b/agent/turn_context.py
+index 733953d..0113c67 100644
+--- a/agent/turn_context.py
++++ b/agent/turn_context.py
+@@ -1252,7 +1252,8 @@ def build_turn_context(
+     _reset_per_turn_agent_state(agent)
+     from tools.maki_turn import begin_turn as _maki_begin_turn  # Maki patch 0005
+     _maki_begin_turn(getattr(agent, "_maki_admission_epoch", None),  # patch 0007: epoch at admission
+-                     persist_user_message if persist_user_message is not None else user_message)  # 0009
++                     persist_user_message if persist_user_message is not None else user_message,  # 0009
++                     getattr(agent, "session_id", None))  # patch 0010: per-session state in maki-tools
+     agent._maki_admission_epoch = None  # one turn only; a reused agent never inherits it
+ 
+     _preview_text = summarize_user_message_for_log(user_message)
+diff --git a/tools/maki_turn.py b/tools/maki_turn.py
+index fb02d1e..3e103f0 100644
+--- a/tools/maki_turn.py
++++ b/tools/maki_turn.py
+@@ -15,6 +15,8 @@ import re
+ from typing import Any, Optional
+ 
+ TURN_EPOCH: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("maki_turn_epoch", default=None)
++# Patch 0010: the Hermes session the turn belongs to, so maki-tools keeps per-conversation state (the browser) apart.
++TURN_SESSION: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("maki_turn_session", default=None)
+ # Patch 0009: did the USER's message for this turn ask to remember/forget something? Default False (fail closed).
+ MEMORY_INTENT: contextvars.ContextVar[bool] = contextvars.ContextVar("maki_memory_intent", default=False)
+ # Broad on purpose: a false positive only OFFERS the tool (writes are still staged for the user's approval);
+@@ -48,11 +50,13 @@ def turn_tools(tools: Any) -> Any:
+     return [t for t in tools if not (isinstance(t, dict) and (t.get("function") or {}).get("name") == "memory")]
+ 
+ 
+-def begin_turn(admission_epoch: Optional[int] = None, user_message: Any = None) -> None:
++def begin_turn(admission_epoch: Optional[int] = None, user_message: Any = None,
++               session_id: Optional[str] = None) -> None:
+     """Patch 0007: a turn the client submitted with its epoch (`maki_epoch`) is bound to THAT epoch, so a turn
+     queued before an interruption but started after it is still stale. Without one, the epoch at turn start.
+     Patch 0009: also records whether the user's own text asks for a memory change (see memory_tool)."""
+     MEMORY_INTENT.set(memory_requested(user_message))
++    TURN_SESSION.set(session_id if isinstance(session_id, str) and session_id else None)  # patch 0010
+     path = os.environ.get("MAKI_EPOCH_FILE")
+     if not path:
+         return
+@@ -67,5 +71,10 @@ def begin_turn(admission_epoch: Optional[int] = None, user_message: Any = None)
+ 
+ 
+ def call_meta() -> Optional[dict[str, Any]]:
+-    epoch = TURN_EPOCH.get()
+-    return None if epoch is None else {"maki_turn_epoch": epoch}
++    meta: dict[str, Any] = {}
++    epoch, session = TURN_EPOCH.get(), TURN_SESSION.get()
++    if epoch is not None:
++        meta["maki_turn_epoch"] = epoch
++    if session is not None:
++        meta["maki_session"] = session  # patch 0010
++    return meta or None

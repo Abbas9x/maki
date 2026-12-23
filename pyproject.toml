@@ -1,0 +1,71 @@
+[project]
+name = "maki"
+version = "0.1.0"
+description = "Local-first Windows AI assistant: typed desktop tools behind a fail-closed safety layer"
+readme = "README.md"
+# Hermes at the pinned commit installs its dependencies only on Python 3.14 (vendor/hermes-agent/pyproject.toml).
+requires-python = "==3.14.*"
+dependencies = [
+    "hermes-agent[mcp]",
+    "mcp==2.3.0",          # same pin as Hermes' mcp extra
+    "psutil>=7.2.2",
+    "pillow>=12",
+    "pywin32>=306",
+    "comtypes==1.5.0",     # Windows UI Automation (UIAutomationCore) for structured targeting
+    "tzlocal>=5.4.5",
+    "tzdata>=2025.3",
+    "playwright>=1.65.2",  # drives the installed Microsoft Edge; no browser download
+]
+
+[project.scripts]
+maki = "maki.cli:main"
+maki-tools-server = "maki.tools.server:main"
+
+[dependency-groups]
+dev = [
+    "ruff==0.17.5",
+    "pytest==9.2.0",
+    "hypothesis==6.170.15",
+    "pytest-timeout==2.4.0",
+]
+
+[tool.uv]
+package = true
+python-preference = "only-managed"
+environments = ["sys_platform == 'win32' and python_version >= '3.14'"]
+# Mirrors vendor/hermes-agent [tool.uv] override-dependencies at the pinned commit (uv ignores a dependency's overrides).
+override-dependencies = [
+  "pynacl>=1.6,<1.7",
+  "cryptography==50.0.2",
+  "Pillow==13.0.0",
+  "spacy-curated-transformers; sys_platform == 'never'",
+]
+
+[tool.uv.sources]
+hermes-agent = { path = "vendor/hermes-agent", editable = true }
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/maki"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 120
+extend-exclude = ["tools/sg/tests", ".uv", ".tools", "vendor", ".pytest-tmp", ".maki-home", "workspace"]
+
+[tool.ruff.lint]
+# E/F/W: correctness; B: bugbear; S: flake8-bandit port (a SUBSET of Bandit — not a Bandit/Semgrep replacement);
+# BLE: blind except; TRY: exception anti-patterns; PL: pylint subset; RUF: ruff-specific.
+select = ["E", "F", "W", "B", "S", "BLE", "TRY", "PLE", "PLW", "RUF"]
+ignore = ["TRY003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603"]  # assert is how pytest works; tests spawn fixed local executables
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 30
+addopts = "-ra --strict-markers --basetemp=.pytest-tmp"
