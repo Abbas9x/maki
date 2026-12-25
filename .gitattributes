@@ -1,5 +1,5 @@
-*.patch -text
-*.sh text eol=lf
+* text=auto eol=lf
 *.cmd text eol=crlf
+*.patch -text
 *.png binary
-*.gguf binary
+*.ico binary
