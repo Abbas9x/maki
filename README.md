@@ -136,13 +136,12 @@ desktop apps.
 
 ## Roadmap
 
-1. Continuous integration on Windows
-2. Voice: wake phrase, local speech recognition and speech, interrupting mid-sentence
-3. Web research with numbered citations and evidence checks
-4. Automatic hand-over from the fast model to the stronger one, and more model choices
-5. Long-term memory that the user approves
-6. App window
-7. End-to-end evaluation runner and scenarios
+1. Web research with numbered citations and evidence checks
+2. Long-term memory that the user approves
+3. Automatic hand-over from the fast model to the stronger one, and more model choices
+4. Voice: wake phrase, local speech recognition and speech, interrupting mid-sentence
+5. App window
+6. End-to-end evaluation runner and scenarios
 
 ## Credits
 
